@@ -7,6 +7,7 @@ import { generateVmfSample, validateXml } from '../../src/lib/vmf/vmfSample.js'
 import { compileFormula } from '../../src/lib/vmf/formula.js'
 import { parseXmlTree } from '../../src/lib/vmf/xmlTree.js'
 import { buildHybrid, compareStructures, parseXsdModel } from '../../src/lib/vmf/hybrid.js'
+import { normalizeLibrary } from '../../src/lib/valueLibrary.js'
 import { xsdToVmf } from './xsd-to-vmf.mjs'
 
 let fail = 0
@@ -64,6 +65,15 @@ if (fs.existsSync(xsdPath)) {
     if (mode === 'full' && wrap) fs.writeFileSync('/tmp/pacs009-sample.xml', g.xml)
   }
 } else console.log('SKIP full-size test (XSD not found: ' + xsdPath + ')')
+
+const dflt = generateVmfSample(mini, { mode: 'mandatory', wrapDocument: true })
+ok(/^<\?xml[^>]*\?>\n<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pacs.009.001.08">\n  <FICdtTrf>/.test(dflt.xml) && dflt.report.totals.fail === 0, 'Document is the root tag, FICdtTrf its child, rules still evaluated through the new root')
+
+// ---- value library with VMF rules ----
+const libV = normalizeLibrary({ types: { BICFIDec2014Identifier: ['ZZZZZZZZ', 'BNPAFRPP'], ISODateTime: ['2027-02-03T04:05:06Z'] } })
+const gl = generateVmfSample(mini, { mode: 'full', library: libV })
+ok(gl.xml.includes('<BICFI>BNPAFRPP</BICFI>') && gl.report.totals.fail === 0, 'VMF + library: a library value that fails the VMF rule (ZZZZZZZZ) is skipped, the next one is used')
+ok(gl.xml.includes('<CreDtTm>2027-02-03T04:05:06Z</CreDtTm>'), 'VMF + library: ISODateTime library value used for fields without a rule')
 
 // ---- functions defined in the VMF, header/trailer parts ----
 const fx = parseVmfText(fs.readFileSync(new URL('./mini-pacs009-functions.vmf', import.meta.url), 'utf8'))

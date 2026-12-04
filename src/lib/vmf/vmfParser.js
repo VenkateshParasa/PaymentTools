@@ -71,7 +71,7 @@ function nodeOf(f, warnings, ctx) {
   const subEls = sub.filter((x) => !isAttr(x))
   const attrs = sub.filter(isAttr).map((a) => {
     const m = metaOf(a, ctx.scope)
-    return { name: (kid(a, 'xml-name')?.text || m.name).trim(), use: txt(a, 'required').toLowerCase() === 'true' ? 'required' : 'optional', simple: simpleOf(a), vmf: m }
+    return { name: (kid(a, 'xml-name')?.text || m.name).trim(), typeName: m.xmlType, use: txt(a, 'required').toLowerCase() === 'true' ? 'required' : 'optional', simple: simpleOf(a), vmf: m }
   })
   const node = { kind: 'element', name: tag, min, max, doc: txt(f, 'detailed-name'), typeName: meta.xmlType || txt(f, 'xmltype'), attrs, children: [], simple: null, vmf: meta }
   if (subEls.length) {

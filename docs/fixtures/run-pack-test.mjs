@@ -9,6 +9,8 @@ import { learnProfile } from '../../src/lib/xsd/baseProfile.js'
 import { buildPack, packSheets } from '../../src/lib/scenarioPack/buildPack.js'
 import { pairwise } from '../../src/lib/scenarioPack/pairwise.js'
 import { buildXlsx, buildZip } from '../../src/lib/scenarioPack/export.js'
+import { parseVmfText } from '../../src/lib/vmf/vmfParser.js'
+import { loadPackInputs } from '../../src/lib/scenarioPack/loadInputs.js'
 import { xmlToTree } from '../../tools/mdr-rules/engine/nodeXml.js'
 
 let fail = 0
@@ -100,4 +102,41 @@ ok(Object.keys(zip.files).length === p2.files.length, 'zip holds one XML per sam
 fs.mkdirSync('/tmp/pack-out', { recursive: true })
 fs.writeFileSync('/tmp/pack-out/pack.xlsx', xlsx)
 ok(p2.files.some((f) => /<Nm>(Nm){10,}/.test(f.xml)), 'with a base sample that uses NmNm..., that pattern is followed')
+
+// ---- VMF as the structure and the rules source; MDR optional; validations switch ----
+const vmfText = fs.readFileSync(new URL('./mini-pacs009.vmf', import.meta.url), 'utf8')
+const file = (text) => ({ name: 'x', text: async () => text, arrayBuffer: async () => new ArrayBuffer(0) })
+const vin = await loadPackInputs({ structure: 'vmf', structureFile: file(vmfText), validations: true })
+ok(vin.validations === 'VMF' && vin.model.root.name === 'Document' && !vin.rulesFile, 'VMF structure, validations on, no MDR: rules come from the VMF, root is Document')
+const vp = await buildPack({ ...vin, parseXml: xmlToTree })
+console.log(JSON.stringify(vp.summary))
+const vr = (n, t) => vp.scenarioRows.find((r) => r[2] === n && r[5] === t)
+ok(vp.summary.mismatches === 0 && vp.summary.confirmed >= 8, `VMF rule scenarios confirmed by the VMF engine (${vp.summary.confirmed} confirmed, ${vp.summary.mismatches} mismatches)`)
+ok(['ActiveOrHistoricCurrency', 'BICFI', 'Country', 'CurrencyAmount'].every((n) => vr(n, 'Positive') && vr(n, 'Negative') && /fails as expected/.test(vr(n, 'Negative')[17])), 'each VMF rule has a passing and a failing sample, both verified')
+ok(vr('NeedsLookup', 'Not evaluated') && /not defined|neither/.test(vr('NeedsLookup', 'Not evaluated')[17] + vr('NeedsLookup', 'Not evaluated')[18]), 'a rule that cannot be evaluated is listed, not skipped')
+ok(vp.files.every((f) => /<Document xmlns=/.test(f.xml)), 'every VMF-based sample has Document as the root tag')
+const bic = vp.files.find((f) => f.name.includes('BICFI_Negative'))
+ok(bic && !/<BICFI>DEUTDEFF/.test(bic.xml), 'failing BIC sample carries a value that breaks the rule: ' + (bic?.xml.match(/<BICFI>(.*?)</) || [])[1])
+ok(vp.scenarioHeader.at(-1) === 'VMF validation' && vp.comboHeader.at(-1) === 'VMF validation' && vp.comboRows.every((r) => r.length === vp.comboHeader.length), 'VMF validation column on the scenario and combination sheets')
+ok(vp.comboRows.slice(1).every((r) => r.at(-1) === 'All pass'), 'every combination also satisfies the VMF rules')
+ok(vp.comboRows[0][0] === 'ALL_FIELDS' && vp.files.some((f) => f.name === 'ALL_Fields_sample.xml'), 'ALL_Fields_sample is still produced')
+
+const off = await loadPackInputs({ structure: 'vmf', structureFile: file(vmfText), validations: false })
+const op = await buildPack({ ...off, parseXml: xmlToTree })
+ok(op.summary.validations === 'none' && op.scenarioRows.length === 0 && op.summary.combinations >= 3 && op.files.some((f) => f.name === 'ALL_Fields_sample.xml'), 'validations off: no rule scenarios, structural samples only (no MDR, no rules needed)')
+
+let err = ''
+try { await loadPackInputs({ structure: 'xsd', structureFile: file(fs.readFileSync(new URL('./mini-pacs.xsd', import.meta.url), 'utf8')), validations: true }) } catch (e) { err = e.message }
+ok(/choose a VMF and\/or the MDR/.test(err), 'XSD structure, validations on, no VMF and no MDR: clear message (' + err.slice(0, 50) + '…)')
+const xin = await loadPackInputs({ structure: 'xsd', structureFile: file(fs.readFileSync(new URL('./mini-pacs.xsd', import.meta.url), 'utf8')), validations: false })
+ok(xin.validations === 'none' && xin.model.root.name === 'Document', 'XSD structure with validations off needs nothing else')
+
+// XSD structure + VMF rules (hybrid) on the real pacs.009.001.13 XSD, if present
+const realXsd = process.argv[2] || '/Users/venkateshparasa/Downloads/archive_payments_clearing_and_settlement_15_52355c2554/pacs.009.001.13.xsd'
+if (fs.existsSync(realXsd)) {
+  const hin = await loadPackInputs({ structure: 'xsd', structureFile: file(fs.readFileSync(realXsd, 'utf8')), validations: true, vmfRulesFile: file(vmfText) })
+  const hp = await buildPack({ ...hin, parseXml: xmlToTree, maxCombos: 40 })
+  const hr = (n, t) => hp.scenarioRows.find((r) => r[2] === n && r[5] === t)
+  ok(hin.validations === 'VMF' && hp.summary.mismatches === 0 && hr('BICFI', 'Positive') && /fails as expected/.test(hr('BICFI', 'Negative')[17]), `XSD structure + VMF rules: ${hp.summary.confirmed} confirmed, 0 mismatches, Document root, ${hp.summary.files} files`)
+}
 process.exit(fail ? 1 : 0)

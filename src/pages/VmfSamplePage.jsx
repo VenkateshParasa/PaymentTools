@@ -4,6 +4,7 @@ import { parseVmfText } from '../lib/vmf/vmfParser.js'
 import { generateVmfSample } from '../lib/vmf/vmfSample.js'
 import { buildHybrid, compareStructures, parseXsdModel } from '../lib/vmf/hybrid.js'
 import { downloadBlob } from '../lib/download.js'
+import { useValueLibrary } from '../lib/valueLibraryStore.js'
 
 const inputCls = 'rounded-lg border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-900'
 const btn = 'inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm dark:border-slate-600'
@@ -13,6 +14,7 @@ const STATUS = {
 
 export default function VmfSamplePage() {
   const [file, setFile] = useState(null)
+  const library = useValueLibrary()
   const [vmf, setVmf] = useState(null)
   const [xsdFile, setXsdFile] = useState(null)
   const [xsdModel, setXsdModel] = useState(null)
@@ -20,7 +22,7 @@ export default function VmfSamplePage() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [mode, setMode] = useState('mandatory')
-  const [wrap, setWrap] = useState(false)
+  const [wrap, setWrap] = useState(true)
   const [repeat, setRepeat] = useState(1)
   const [valueStyle, setValueStyle] = useState('realistic')
   const [filter, setFilter] = useState('all')
@@ -60,8 +62,8 @@ export default function VmfSamplePage() {
   const out = useMemo(() => {
     if (!source) return null
     if (source.error) return { error: source.error }
-    try { return generateVmfSample(source, { mode, wrapDocument: wrap, repeat, valueStyle, includeHeaderTrailer: includeHT }) } catch (e) { return { error: e.message } }
-  }, [source, mode, wrap, repeat, valueStyle, includeHT])
+    try { return generateVmfSample(source, { mode, wrapDocument: wrap, repeat, valueStyle, includeHeaderTrailer: includeHT, library }) } catch (e) { return { error: e.message } }
+  }, [source, mode, wrap, repeat, valueStyle, includeHT, library])
 
   const rows = useMemo(() => (out?.report ? out.report.rules.filter((r) => filter === 'all' || r.status === filter) : []), [out, filter])
   const t = out?.report?.totals
@@ -108,7 +110,7 @@ export default function VmfSamplePage() {
                   <option value="full">All fields and sections</option>
                 </select>
               </label>
-              <label className="flex items-center gap-1"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap in &lt;Document&gt;</label>
+              <label className="flex items-center gap-1"><input type="checkbox" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Root tag &lt;Document&gt; (as in the XSD sample)</label>
               <label className="flex items-center gap-1"><input type="checkbox" checked={includeHT} onChange={(e) => { setIncludeHT(e.target.checked); setPart('Data') }} /> Include header and trailer fields</label>
               <label className="flex items-center gap-1">Repeat <input type="number" min="1" max="5" className={`${inputCls} w-16`} value={repeat} onChange={(e) => setRepeat(Math.max(1, Math.min(5, Number(e.target.value) || 1)))} /></label>
               <label className="flex items-center gap-1">Values

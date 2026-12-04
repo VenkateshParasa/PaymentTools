@@ -4,6 +4,7 @@
 import fs from 'fs'
 import { parseXsdTree, buildModel, listChoices } from '../../src/lib/xsd/xsdParser.js'
 import { learnProfile, choicesFromProfile, parseHints } from '../../src/lib/xsd/baseProfile.js'
+import { normalizeLibrary, libraryGroups } from '../../src/lib/valueLibrary.js'
 import { generateSample } from '../../src/lib/xsd/sampleGenerator.js'
 
 function xmlToTree(xml) {
@@ -90,4 +91,25 @@ const rc = mini2.byName.InstrId.rule
 ok(rc.kind === 'repeatCounter' && rc.stem === 'InstrId' && rc.start === 1, 'learns AdrLine1AdrLine1 style (repeat + counter): ' + JSON.stringify(rc))
 const i2 = generateSample(model, { mode: 'full', profile: mini2, iteration: 2 }).xml.match(/<InstrId>(.*)<\/InstrId>/)[1]
 ok(i2.startsWith('InstrId2InstrId2') && i2.length <= 35, 'second sample advances the number: ' + i2)
+
+// ---- value library ----
+const lib1 = normalizeLibrary({ types: { dateTime: { values: ['2030-01-01T00:00:00Z', '2030-01-02T00:00:00Z'] } } })
+const L1 = generateSample(model, { mode: 'mandatory', library: lib1, iteration: 1 }).xml
+const L2 = generateSample(model, { mode: 'mandatory', library: lib1, iteration: 2 }).xml
+ok(L1.includes('<CreDtTm>2030-01-01T00:00:00Z</CreDtTm>') && L2.includes('<CreDtTm>2030-01-02T00:00:00Z</CreDtTm>'), 'library: type entry used, several values rotate per sample number')
+const L3 = generateSample(model, { mode: 'mandatory', library: normalizeLibrary({ types: { dateTime: ['2030-01-01T00:00:00Z'] }, fields: { CreDtTm: ['2031-05-05T05:05:05Z'] } }) }).xml
+ok(L3.includes('<CreDtTm>2031-05-05T05:05:05Z</CreDtTm>'), 'library: field entry beats type entry')
+const L4 = generateSample(model, { mode: 'mandatory', library: normalizeLibrary({ types: { 'Max35*': ['WILD-1'], UUIDv4: ['not-a-uuid'] } }) })
+ok(L4.xml.includes('<EndToEndId>WILD-1</EndToEndId>') && L4.xml.includes('97ed4827-7b6f-4491-a06f-b548d5a7512d'), 'library: wildcard type key works; a value that does not fit the pattern is skipped')
+ok(L4.warnings.some((w) => /value library .*UUIDv4/.test(w)), 'library: skipped value is reported as a warning')
+const L5 = generateSample(model, { mode: 'mandatory', library: normalizeLibrary({ types: { decimal: ['777.50'] } }) }).xml
+ok(/Ccy="EUR">777\.50</.test(L5), 'library: built-in type entry (decimal) applies')
+const prof2 = learnProfile([xmlToTree(base)], { model })
+const L6 = generateSample(model, { mode: 'mandatory', profile: prof2, adoptStructure: true, library: normalizeLibrary({ fields: { InstrId: ['LIB-1'] } }) }).xml
+ok(L6.includes('<InstrId>INSTR0001</InstrId>'), 'a client base sample still wins over the library')
+const L7 = generateSample(model, { mode: 'full', valueStyle: 'sequence', library: normalizeLibrary({ fields: { Nm: ['Fixed Name'] } }) }).xml
+ok(L7.includes('<Nm>Fixed Name</Nm>') && /<InstrId>(InstrId)+/.test(L7), 'library beats the sequence style for its own field only')
+ok(generateSample(model, { mode: 'full' }).xml === generateSample(model, { mode: 'full', library: null }).xml, 'no library = unchanged output')
+ok(Object.keys(normalizeLibrary({ types: { A: 'x', B: ['1', ''], C: { values: ['z'], note: 'n' }, '': ['no'] } }).types).join() === 'A,B,C', 'normalizeLibrary accepts shorthand and drops empty names')
+ok(libraryGroups({ types: { 'X---copy3': { values: ['a'] }, X: { values: ['b'] } }, fields: {} }, { typeName: 'X---copy6', name: 'F', builtin: 'string' })[0].values[0] === 'b', 'library: ---copyN suffix ignored when matching types')
 process.exit(fail ? 1 : 0)

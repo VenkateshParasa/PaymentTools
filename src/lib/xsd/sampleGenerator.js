@@ -1,6 +1,7 @@
 import { generateFromPattern, makeRng } from './patternGen.js'
 import { hintFor } from './valueHints.js'
 import { lookupRule, tagPathOf, groupPresentInProfile } from './baseProfile.js'
+import { libraryGroups } from '../valueLibrary.js'
 
 // generate(model, opts) -> XML string
 // opts: { mode: 'mandatory' | 'full', choices: { [groupId]: index }, repeat: 1, seed: 1,
@@ -12,11 +13,12 @@ import { lookupRule, tagPathOf, groupPresentInProfile } from './baseProfile.js'
 //         hints: { [name or '*']: { length, lengthPolicy: 'max'|'mid' } },
 //         include: Set<elementId> (force present), exclude: Set<elementId> (force absent unless something below is included),
 //         counts: { [elementId]: n } (repeat count for one element; overrides.value may be an array: one per occurrence),
+//         library: value library { types, fields } (editable sample values per type / field; see lib/valueLibrary.js),
 //         values: { [elementId or elementId/@attr]: 'value' } (preferred values; used only if the element is emitted, never forces it in),
 //         adoptStructure: false (follow the profile's optional elements and repeat counts) }
 // A custom value forces its element (and ancestors) into the output, even if optional.
 export function generateSample(model, opts = {}) {
-  const o = { mode: 'mandatory', choices: {}, repeat: 1, seed: 1, annotate: false, declaration: true, overrides: {}, profile: null, iteration: 1, valueStyle: 'realistic', hints: {}, adoptStructure: false, values: {}, include: new Set(), exclude: new Set(), counts: {}, ...opts, _seen: {} }
+  const o = { mode: 'mandatory', choices: {}, repeat: 1, seed: 1, annotate: false, declaration: true, overrides: {}, profile: null, iteration: 1, valueStyle: 'realistic', hints: {}, adoptStructure: false, values: {}, library: null, include: new Set(), exclude: new Set(), counts: {}, ...opts, _seen: {} }
   o._inc = [...o.include]
   const rng = makeRng(o.seed)
   const warnings = []
@@ -41,7 +43,7 @@ function emitElement(n, depth, o, rng, lines, warnings, ns) {
 function emitOne(n, depth, o, rng, lines, warnings, ns) {
   const attrs = (n.attrs || [])
     .filter((a) => o.mode === 'full' || a.use === 'required' || hasOverride(o, `${n.id}/@${a.name}`))
-    .map((a) => ` ${a.name}="${escAttr(valueFor(a.simple, a.name, rng, warnings, `${n.id}/@${a.name}`, o))}"`)
+    .map((a) => ` ${a.name}="${escAttr(valueFor(a.simple, a.name, rng, warnings, `${n.id}/@${a.name}`, o, a.typeName))}"`)
     .join('')
   const nsAttr = ns ? ` xmlns="${escAttr(ns)}"` : ''
   const note = o.annotate && depth > 0 ? ` <!-- ${card(n)} -->` : ''
@@ -56,7 +58,7 @@ function emitOne(n, depth, o, rng, lines, warnings, ns) {
     if (!body.length) { lines.push(`${open}/>${note}`); return }
     lines.push(`${open}>${note}`, ...body, `${ind(depth)}</${n.name}>`)
   } else {
-    const v = n.simple ? valueFor(n.simple, n.name, rng, warnings, n.id, o) : ''
+    const v = n.simple ? valueFor(n.simple, n.name, rng, warnings, n.id, o, n.typeName) : ''
     lines.push(`${open}>${esc(v)}</${n.name}>${note}`)
   }
 }
@@ -161,7 +163,7 @@ function applyHints(v, name, where, s, o) {
   return v
 }
 
-function valueFor(s, name, rng, warnings, where, o) {
+function valueFor(s, name, rng, warnings, where, o, typeName = '') {
   if (hasOverride(o, where)) {
     const ov = o.overrides[where]
     const seenOv = (o._seenOv ||= {})[where] = ((o._seenOv || {})[where] ?? -1) + 1
@@ -171,7 +173,17 @@ function valueFor(s, name, rng, warnings, where, o) {
   }
   if (o.values[where] !== undefined) return applyHints(o.values[where], name, where, s, o)
   const seen = (o._seen[where] = (o._seen[where] ?? -1) + 1)
-  const rule = lookupRule(o.profile, where, name) || (o.valueStyle === 'sequence' ? sequenceRule(name, s) : null)
+  // order: client base-sample pattern -> value library (field, type) -> sequence style -> realistic default
+  let rule = lookupRule(o.profile, where, name)
+  if (!rule) {
+    const groups = o.library ? libraryGroups(o.library, { typeName, name, where, builtin: s.builtin }) : []
+    for (const g of groups) {
+      const ok = g.values.filter((v) => fits(v, s))
+      if (ok.length) return applyHints(ok[(Math.max(1, o.iteration) - 1 + seen) % ok.length], name, where, s, o)
+      warnings.push(`${where}: value library (${g.source}) has no value that fits the schema's enumeration / pattern / length; skipped`)
+    }
+    if (o.valueStyle === 'sequence') rule = sequenceRule(name, s)
+  }
   if (rule) {
     const v = renderRule(rule, s, o, seen)
     if (fits(v, s)) return applyHints(v, name, where, s, o)

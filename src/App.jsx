@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Link, NavLink, Route, Routes } from 'react-router-dom'
-import { BarChart3, FileCode2, ListChecks, Moon, FileCog, PackageCheck, Sun, Wrench } from 'lucide-react'
+import { BarChart3, BookMarked, FileCode2, ListChecks, Moon, FileCog, PackageCheck, Sun, Wrench } from 'lucide-react'
 import SchemaSamplePage from './pages/SchemaSamplePage.jsx'
 import RulesScenariosPage from './pages/RulesScenariosPage.jsx'
 import ScenarioPackPage from './pages/ScenarioPackPage.jsx'
 import SampleAnalyticsPage from './pages/SampleAnalyticsPage.jsx'
 import VmfSamplePage from './pages/VmfSamplePage.jsx'
+import ValueLibraryPage from './pages/ValueLibraryPage.jsx'
 
 const TOOLS = [
   { to: '/schema', label: 'Schema to Sample', desc: 'Load an XSD, see which fields are mandatory or optional, and generate a sample XML message.', icon: FileCode2 },
@@ -13,6 +14,7 @@ const TOOLS = [
   { to: '/pack', label: 'Scenario Pack', desc: 'XSD + MDR PDF (+ optional client base sample): Excel of all scenarios and combinations, with a complete XML sample for each.', icon: PackageCheck },
   { to: '/analytics', label: 'Sample Analytics', desc: 'Load many client samples and see which value patterns, lengths and choice branches they use. Descriptive only.', icon: BarChart3 },
   { to: '/vmf', label: 'VMF to Sample', desc: 'Load a VMF message definition: get a base sample that passes its facets and validation formulas, with a rule-by-rule report.', icon: FileCog },
+  { to: '/values', label: 'Value Library', desc: 'Edit the sample values used per data type and field (dateTime vs ISODateTime, currencies, BICs ...) so samples use correct formats.', icon: BookMarked },
 ]
 
 function Home() {
@@ -64,6 +66,7 @@ export default function App() {
           <Route path="/pack" element={<ScenarioPackPage />} />
           <Route path="/analytics" element={<SampleAnalyticsPage />} />
           <Route path="/vmf" element={<VmfSamplePage />} />
+          <Route path="/values" element={<ValueLibraryPage />} />
           <Route path="*" element={<Home />} />
         </Routes>
       </main>

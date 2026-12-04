@@ -13,6 +13,8 @@ import { ruleApplies } from './vmfParser.js'
 import { CURRENCIES, COUNTRIES, SAMPLE_BICS } from './isoData.js'
 import { parseXmlTree } from './xmlTree.js'
 import { FUNCTIONS } from './functions.js'
+import { libraryGroups } from '../valueLibrary.js'
+import { withDocumentRoot } from './hybrid.js'
 
 const POPULAR_CCY = ['EUR', 'USD', 'GBP', 'CHF', 'JPY']
 const POPULAR_CTRY = ['DE', 'US', 'GB', 'FR', 'CH']
@@ -24,10 +26,11 @@ const EXTRA = () => [
 // seeds = what the formulas themselves reveal about acceptable input: string literals they compare with, regular expressions they
 // match, and lengths they test (from the formula and every VMF function it calls)
 const resize = (v, len) => (len < v.length ? v.slice(0, len) : v.repeat(Math.ceil(len / v.length)).slice(0, len))
-function valuePool(s, name, seeds = null) {
+function valuePool(s, name, seeds = null, lib = []) {
   const out = new Set()
   const add = (v) => { if (v !== undefined && v !== null && v !== '' && fits(String(v), s)) out.add(String(v)) }
   const sink = []
+  lib.forEach(add) // values from the value library come first
   const defaults = []
   for (let seed = 1; seed <= 4; seed++) { const d = defaultValue(s, name, makeRng(seed), sink, name); defaults.push(d); add(d) }
   if (s.enums.length) { s.enums.forEach(add); return [...out] }
@@ -67,66 +70,110 @@ export function allElements(model) {
   return out
 }
 
-export function generateVmfSample(vmf, opts = {}) {
+const NEGATIVE_TRY = ['ZZ', 'ZZZ', 'ZZZZ', 'QQQQQQQQ', 'XXXXXXXX', '10.123', '0.0001', '-1', 'invalid', '99999999999999999']
+
+// shared preparation: compiled rules, VMF functions, per-field rule lookup
+export function prepareVmf(vmf, opts = {}) {
   const fnInfo = compileFunctionDefs(vmf.functions || [])
   const rules = prepare(vmf.rules, fnInfo.table)
   const usable = rules.filter((r) => !r.error)
-  const rulesFor = (meta, tag) => usable.filter((r) => ruleApplies(r, meta, tag))
-  const matched = new Map(rules.map((r) => [r, 0]))
-  const unsolved = []
-  const sink = []
+  return {
+    vmf, fnInfo, rules, usable, library: opts.library || null, unsolved: [], sink: [],
+    rulesFor: (meta, tag) => usable.filter((r) => ruleApplies(r, meta, tag)),
+    matched: new Map(rules.map((r) => [r, 0])),
+  }
+}
+
+const libValues = (ctx, typeName, name, where, simple) => (ctx.library ? libraryGroups(ctx.library, { typeName, name, where, builtin: simple.builtin }).flatMap((g) => g.values) : [])
+
+// values for every field/attribute a rule applies to, found by trying candidates until all its formulas pass
+export function solveValues(ctx, model, label = 'Data') {
+  const { rulesFor, usable, sink } = ctx
+  const els = allElements(model)
+  for (const n of els) {
+    for (const r of usable) if (ruleApplies(r, n.vmf, n.name)) ctx.matched.set(r, ctx.matched.get(r) + 1)
+    for (const a of n.attrs) for (const r of usable) if (ruleApplies(r, a.vmf, a.name)) ctx.matched.set(r, ctx.matched.get(r) + 1)
+  }
+  const values = {}
+  const lbl = (x) => (label === 'Data' ? x : `${label}: ${x}`)
+  for (const n of els) {
+    const isLeaf = !(n.children || []).length && n.simple
+    if (!isLeaf) continue
+    const attrPick = {}
+    for (const a of n.attrs) {
+      const ar = rulesFor(a.vmf, a.name)
+      if (!ar.length) continue
+      const pick = valuePool(a.simple, a.name, seedsOf(ar), libValues(ctx, a.typeName, a.name, `${n.id}/@${a.name}`, a.simple)).find((v) => passesAll(ar, v))
+      if (pick === undefined) ctx.unsolved.push(lbl(`${n.name}/@${a.name}`))
+      else { values[`${n.id}/@${a.name}`] = pick; attrPick[a.name] = pick }
+    }
+    const er = rulesFor(n.vmf, n.name)
+    if (!er.length) continue
+    const pool = valuePool(n.simple, n.name, seedsOf(er), libValues(ctx, n.typeName, n.name, n.id, n.simple))
+    let found
+    if (!n.attrs.length) found = pool.find((v) => passesAll(er, v))
+    else {
+      const first = n.attrs[0]
+      const ar = rulesFor(first.vmf, first.name)
+      const attrOptions = [...new Set([attrPick[first.name], defaultValue(first.simple, first.name, makeRng(1), sink, ''), ...valuePool(first.simple, first.name, seedsOf(ar), libValues(ctx, first.typeName, first.name, `${n.id}/@${first.name}`, first.simple))].filter((x) => x !== undefined))].filter((v) => passesAll(ar, v))
+      const others = Object.fromEntries(n.attrs.slice(1).map((a) => [a.name, attrPick[a.name] ?? defaultValue(a.simple, a.name, makeRng(1), sink, '')]))
+      outer: for (const ao of attrOptions) {
+        for (const v of pool) {
+          if (passesAll(er, { Value: v, [first.name]: ao, ...others })) { found = v; values[`${n.id}/@${first.name}`] = ao; break outer }
+        }
+      }
+    }
+    if (found === undefined) ctx.unsolved.push(lbl(n.name))
+    else values[n.id] = found
+  }
+  return values
+}
+
+// first leaf element / attribute a rule applies to (null when no field of the message uses the rule's type)
+export function ruleTarget(ctx, model, rule) {
+  for (const n of allElements(model)) {
+    if (!(n.children || []).length && n.simple && ruleApplies(rule, n.vmf, n.name)) return { node: n, attr: null }
+    for (const a of n.attrs) if (ruleApplies(rule, a.vmf, a.name)) return { node: n, attr: a }
+  }
+  return null
+}
+
+// overrides ({ id: value }) that make ONE rule fail while the value still fits the field's schema facets (null if none found)
+export function failingOverrides(ctx, rule, target) {
+  const { node: n, attr } = target
+  const fitting = (simple) => NEGATIVE_TRY.filter((v) => fits(v, simple))
+  if (attr) {
+    const id = `${n.id}/@${attr.name}`
+    const pool = [...valuePool(attr.simple, attr.name, seedsOf([rule]), libValues(ctx, attr.typeName, attr.name, id, attr.simple)), ...fitting(attr.simple)]
+    const v = pool.find((x) => check(rule, x) === false)
+    return v === undefined ? null : { [id]: v }
+  }
+  const pool = [...valuePool(n.simple, n.name, seedsOf([rule]), libValues(ctx, n.typeName, n.name, n.id, n.simple)), ...fitting(n.simple)]
+  if (!n.attrs.length) {
+    const v = pool.find((x) => check(rule, x) === false)
+    return v === undefined ? null : { [n.id]: v }
+  }
+  const first = n.attrs[0]
+  const ar = ctx.rulesFor(first.vmf, first.name)
+  const attrVals = valuePool(first.simple, first.name, seedsOf(ar), libValues(ctx, first.typeName, first.name, `${n.id}/@${first.name}`, first.simple)).filter((v) => passesAll(ar, v))
+  const others = Object.fromEntries(n.attrs.slice(1).map((a) => [a.name, defaultValue(a.simple, a.name, makeRng(1), ctx.sink, '')]))
+  for (const ao of attrVals) for (const v of pool) if (check(rule, { Value: v, [first.name]: ao, ...others }) === false) return { [n.id]: v, [`${n.id}/@${first.name}`]: ao }
+  return null
+}
+
+export function generateVmfSample(vmf, opts = {}) {
+  const ctx = prepareVmf(vmf, opts)
+  const { rules, fnInfo, unsolved } = ctx
 
   // one message part (data / header / trailer): find values that satisfy the formulas, then build the XML
   function buildPart(model, label) {
-    const els = allElements(model)
-    for (const n of els) {
-      for (const r of usable) if (ruleApplies(r, n.vmf, n.name)) matched.set(r, matched.get(r) + 1)
-      for (const a of n.attrs) for (const r of usable) if (ruleApplies(r, a.vmf, a.name)) matched.set(r, matched.get(r) + 1)
-    }
-    const values = {}
-    const lbl = (x) => (label === 'Data' ? x : `${label}: ${x}`)
-    for (const n of els) {
-      const isLeaf = !(n.children || []).length && n.simple
-      if (!isLeaf) continue
-      const attrPick = {}
-      for (const a of n.attrs) {
-        const ar = rulesFor(a.vmf, a.name)
-        if (!ar.length) continue
-        const pick = valuePool(a.simple, a.name, seedsOf(ar)).find((v) => passesAll(ar, v))
-        if (pick === undefined) unsolved.push(lbl(`${n.name}/@${a.name}`))
-        else { values[`${n.id}/@${a.name}`] = pick; attrPick[a.name] = pick }
-      }
-      const er = rulesFor(n.vmf, n.name)
-      if (!er.length) continue
-      const pool = valuePool(n.simple, n.name, seedsOf(er))
-      let found
-      if (!n.attrs.length) found = pool.find((v) => passesAll(er, v))
-      else {
-        const first = n.attrs[0]
-        const ar = rulesFor(first.vmf, first.name)
-        const attrOptions = [...new Set([attrPick[first.name], defaultValue(first.simple, first.name, makeRng(1), sink, ''), ...valuePool(first.simple, first.name, seedsOf(ar))].filter((x) => x !== undefined))].filter((v) => passesAll(ar, v))
-        const others = Object.fromEntries(n.attrs.slice(1).map((a) => [a.name, attrPick[a.name] ?? defaultValue(a.simple, a.name, makeRng(1), sink, '')]))
-        outer: for (const ao of attrOptions) {
-          for (const v of pool) {
-            if (passesAll(er, { Value: v, [first.name]: ao, ...others })) { found = v; values[`${n.id}/@${first.name}`] = ao; break outer }
-          }
-        }
-      }
-      if (found === undefined) unsolved.push(lbl(n.name))
-      else values[n.id] = found
-    }
-    const wrap = label === 'Data' && !!opts.wrapDocument && !!model.targetNamespace
-    const gen = generateSample(wrap ? { ...model, targetNamespace: '' } : model, {
+    const values = solveValues(ctx, model, label)
+    const gen = generateSample(model, {
       mode: opts.mode || 'mandatory', repeat: opts.repeat || 1, valueStyle: opts.valueStyle || 'realistic', hints: opts.hints || {},
       profile: label === 'Data' ? opts.profile || null : null, adoptStructure: label === 'Data' && !!opts.profile, iteration: opts.iteration || 1,
-      choices: label === 'Data' ? opts.choices || {} : {}, annotate: !!opts.annotate, values, declaration: !wrap,
+      choices: label === 'Data' ? opts.choices || {} : {}, annotate: !!opts.annotate, values, library: opts.library || null,
     })
-    let xml = gen.xml
-    if (wrap) {
-      const inner = gen.xml.split('\n').map((l) => '  ' + l).join('\n')
-      xml = `<?xml version="1.0" encoding="UTF-8"?>\n<Document xmlns="${model.targetNamespace}">\n${inner}\n</Document>`
-    }
-    return { label, name: model.root.name, xml, model, warnings: gen.warnings }
+    return { label, name: model.root.name, xml: gen.xml, model, warnings: gen.warnings }
   }
 
   // header / trailer are optional (most messages have none): only built when asked for
@@ -134,15 +181,17 @@ export function generateVmfSample(vmf, opts = {}) {
   const info = vmf.partInfo || { header: { found: 0, built: 0 }, trailer: { found: 0, built: 0 }, issues: [] }
   const partIssues = include ? [...info.issues] : []
   const safe = (m, label) => { try { return [buildPart(m, label)] } catch (e) { partIssues.push(`${label}: ${e.message}`); return [] } }
+  // the message element under a <Document> root, like the XSD-based sample
+  const dataModel = opts.wrapDocument && vmf.model.targetNamespace ? withDocumentRoot(vmf.model) : vmf.model
   const parts = [
     ...(include ? (vmf.parts?.header || []).flatMap((m) => safe(m, 'Header')) : []),
-    buildPart(vmf.model, 'Data'),
+    buildPart(dataModel, 'Data'),
     ...(include ? (vmf.parts?.trailer || []).flatMap((m) => safe(m, 'Trailer')) : []),
   ]
   const data = parts.find((x) => x.label === 'Data')
 
   // re-read every XML and run every formula on every matching element
-  const report = validateXml(parts, rules, matched)
+  const report = validateXml(parts, rules, ctx.matched)
   report.unsolved = unsolved
   // header/trailer status for the UI: off | none | ok | incomplete
   const found = info.header.found + info.trailer.found

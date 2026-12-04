@@ -4,6 +4,7 @@ import { parseXsdText, buildModel, listChoices } from '../lib/xsd/xsdParser.js'
 import { generateSample } from '../lib/xsd/sampleGenerator.js'
 import { parseIso20022, lintIso20022 } from '../lib/xmlParser.js'
 import { xmlToTree } from '../lib/mdrRules/domXml.js'
+import { useValueLibrary } from '../lib/valueLibraryStore.js'
 import { learnProfile, choicesFromProfile, describeRule, parseHints } from '../lib/xsd/baseProfile.js'
 
 const card = (n) => `${n.min}..${n.max === Infinity ? 'n' : n.max}`
@@ -94,6 +95,7 @@ export default function SchemaSamplePage() {
   const overrideCount = Object.keys(overrides).length
   // optional client base samples: the generator adapts to their data conventions
   const [baseTexts, setBaseTexts] = useState([])
+  const library = useValueLibrary()
   const [valueStyle, setValueStyle] = useState('realistic')
   const [adoptStructure, setAdoptStructure] = useState(true)
   const [iteration, setIteration] = useState(1)
@@ -116,8 +118,8 @@ export default function SchemaSamplePage() {
   // the client's choice branch is the default; a selection made here wins
   const effChoices = useMemo(() => ({ ...(profile ? choicesFromProfile(model, profile) : {}), ...choices }), [profile, model, choices])
   const result = useMemo(
-    () => (model ? generateSample(model, { mode, repeat, annotate, choices: effChoices, overrides, profile, valueStyle, hints, iteration, adoptStructure: !!profile && adoptStructure }) : null),
-    [model, mode, repeat, annotate, effChoices, overrides, profile, valueStyle, hints, iteration, adoptStructure],
+    () => (model ? generateSample(model, { mode, repeat, annotate, choices: effChoices, overrides, profile, valueStyle, hints, iteration, library, adoptStructure: !!profile && adoptStructure }) : null),
+    [model, mode, repeat, annotate, effChoices, overrides, profile, valueStyle, hints, iteration, library, adoptStructure],
   )
   const learned = useMemo(() => (profile ? Object.entries(profile.byPath).filter(([, e]) => e.rule).map(([path, e]) => [path, e.rule]) : []), [profile])
   const check = useMemo(() => {

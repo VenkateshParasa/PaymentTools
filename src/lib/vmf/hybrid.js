@@ -47,9 +47,9 @@ export function compareStructures(vmf, xsdModel) {
   return { common: [...v].filter((p) => x.has(p)).length, vmfFields: v.size, xsdFields: x.size, onlyVmf, onlyXsd }
 }
 
-export function buildHybrid(vmf, xsdModel) {
-  const warnings = []
-  const root = xsdRootFor(xsdModel, vmf.info.root, warnings)
+// Tie every element/attribute of an XSD model (root) to a VMF field so the VMF rules know which fields they apply to.
+// norm(path) maps an XSD path onto the VMF's path space (e.g. /Document/FICdtTrf/... -> /FICdtTrf/...).
+export function attachVmfMeta(root, vmf, norm = (p) => p) {
   const byPath = new Map(), byName = new Map()
   const noteName = (key, meta) => {
     const t = String(meta.xmlType || '').replace(/---copy\d*$/i, '')
@@ -71,10 +71,17 @@ export function buildHybrid(vmf, xsdModel) {
     return { name, datatype: '', xmlType: fallbackType || '', fieldAttributes: {}, scope: 'data' }
   }
   elementsOf(root, (n) => {
-    const p = tagPathOf(n.id)
+    const p = norm(tagPathOf(n.id))
     n.vmf = pick(p, n.name, n.typeName, n.name)
     for (const a of n.attrs) a.vmf = pick(`${p}/@${a.name}`, `@${a.name}`, a.typeName, a.name)
   })
+  return stats
+}
+
+export function buildHybrid(vmf, xsdModel) {
+  const warnings = []
+  const root = xsdRootFor(xsdModel, vmf.info.root, warnings)
+  const stats = attachVmfMeta(root, vmf)
   return {
     info: { ...vmf.info, namespace: xsdModel.targetNamespace || vmf.info.namespace, root: root.name, structure: 'XSD' },
     model: { targetNamespace: xsdModel.targetNamespace, root },
@@ -85,4 +92,18 @@ export function buildHybrid(vmf, xsdModel) {
     warnings: [...vmf.warnings, ...warnings],
     hybrid: { ...stats, compare: compareStructures(vmf, xsdModel) },
   }
+}
+
+// Put the message element under a <Document> root, like an ISO 20022 XML message (the XSD generator's output).
+export function withDocumentRoot(model, name = 'Document') {
+  if (model.root.name === name) return model
+  const inner = structuredClone(model.root)
+  inner.min = 1; inner.max = 1
+  const root = {
+    kind: 'element', name, min: 1, max: 1, doc: '', typeName: '', attrs: [], simple: null,
+    vmf: { name, datatype: 'Section', xmlType: '', fieldAttributes: {}, scope: 'data' },
+    children: [{ kind: 'sequence', min: 1, max: 1, children: [inner] }],
+  }
+  assignIds(root, '')
+  return { targetNamespace: model.targetNamespace, root }
 }
